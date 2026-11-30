@@ -1791,7 +1791,7 @@ if(BUILD_TESTING)
     target_link_libraries(guest_kernel_sys_aio_tests PRIVATE libkernel_sys libkernel libc)
     configure_windows_unwind(guest_kernel_sys_aio_tests)
     add_test(NAME guest_kernel_sys_aio COMMAND guest_kernel_sys_aio_tests)
-    set_tests_properties(guest_kernel_sys_aio PROPERTIES TIMEOUT 20)
+    set_tests_properties(guest_kernel_sys_aio PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
     if(WIN32)
         set_tests_properties(guest_kernel_sys_aio PROPERTIES ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:libkernel_sys>")
