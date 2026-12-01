@@ -110,6 +110,9 @@ def render(report):
         for item in functions[:DIAGNOSTIC_PREVIEW_LIMIT]:
             library = text(item.get("library"))
             lines.append(f"  - {library}::{text(item.get('name'))} ({count_text(item.get('calls', 0), 'call')})")
+            callers = item.get("callers")
+            if isinstance(callers, list) and callers:
+                lines.append(f"    called from {', '.join(text(caller) for caller in callers)}")
         if len(functions) > DIAGNOSTIC_PREVIEW_LIMIT:
             remaining = len(functions) - DIAGNOSTIC_PREVIEW_LIMIT
             lines.append(f"  - {remaining} more function{'' if remaining == 1 else 's'} in the full report")

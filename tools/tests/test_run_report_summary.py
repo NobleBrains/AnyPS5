@@ -75,6 +75,11 @@ class RunReportSummaryTests(unittest.TestCase):
         self.assertIn("libSceNpTrophy::sceNpTrophyCreateContext (1 call)", summary)
         self.assertIn("This summary uses only the fields present in the local run report; it does not upload data.", summary)
 
+    def test_summary_names_the_callers_of_a_missing_function(self):
+        report = self.report("stop-missing-function.json")
+        report["missing"]["functions"][0]["callers"] = ["eboot+0x1234", "Module.prx+0x40"]
+        self.assertIn("    called from eboot+0x1234, Module.prx+0x40", render(report))
+
     def test_summary_names_each_host_os(self):
         for name, fixture, expected in (("linux", "stop-none.json", "System: Linux, Arch Linux"),
                                         ("windows", "stop-crash.json", "System: Windows, Windows 11"),

@@ -1111,6 +1111,8 @@ void ObservationsTest() {
     collector.NoteMissingFunction("libSceNpTrophy", "sceNpTrophyCreateContext", "core/libs/prx/libSceNpTrophy/a.cpp:10");
     collector.NoteMissingFunction("libSceNpTrophy", "sceNpTrophyCreateContext", "core/libs/prx/libSceNpTrophy/a.cpp:10");
     collector.NoteMissingFunction("", "legacyCaller", "");
+    for (const char* caller : {"eboot+0x10", "eboot+0x10", "/home/someone/eboot+0x20", "Module.prx+0x30", "eboot+0x40", "eboot+0x50", "eboot+0x60"})
+        collector.NoteMissingFunction("libSceNpTrophy", "sceNpTrophyDestroyContext", "", caller);
     collector.NoteUnsupportedInstruction("VOP3", "V_CVT_PK_U8_F32", 256, "core/shader/recompiler/Translator/src/Vop3.cpp:812");
     collector.NoteUnsupportedInstruction(std::nullopt, std::nullopt, 4000, "");
     collector.NoteImageFormat(12, "GuestFormat12", RunReport::Status::Rejected, 0);
@@ -1124,6 +1126,9 @@ void ObservationsTest() {
                              "\"kind\": \"none\"", "\"reason\": \"guest-exit\"", "\"missing\": true", "\"descriptors\": true"}) {
         Require(Contains(text, part), std::string("the report lacks ") + part + ": " + text);
     }
+    Require(Contains(text, "\"eboot+0x10\",") && Contains(text, "\"Module.prx+0x30\"") && Contains(text, "\"eboot+0x40\""), "the callers of a missing function are not listed: " + text);
+    Require(!Contains(text, "someone") && !Contains(text, "eboot+0x60"), "a caller with a path or beyond the cap was listed: " + text);
+    Require(Contains(text, "\"legacyCaller\",\n        \"calls\": 1\n"), "an entry without a caller has a callers field: " + text);
     Require(!Contains(text, "\"averageFps\": null") && !Contains(text, "\"fpsWindowSeconds\": null"), "five presented frames gave no frame rate: " + text);
 }
 
@@ -1439,7 +1444,7 @@ void ChildMissingFunctionTest() {
     const int status = RunChild(CopySelf(directory), directory.path, "caught-missing-function");
     Require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the run that caught an unimplemented function did not exit normally");
     const auto text = Report(directory);
-    for (const char* part : {"\"kind\": \"none\"", "\"exit\": \"clean\"", "\"name\": \"sceNpCaught\"", "\"calls\": 1", "\"missing\": true"}) {
+    for (const char* part : {"\"kind\": \"none\"", "\"exit\": \"clean\"", "\"name\": \"sceNpCaught\"", "\"calls\": 1", "\"callers\": [", "\"eboot+0x", "\"missing\": true"}) {
         Require(Contains(text, part), std::string("the report of the caught missing function lacks ") + part + ": " + text);
     }
 }

@@ -31,8 +31,11 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <dlfcn.h>
+#include <execinfo.h>
 #include <sys/utsname.h>
 #ifdef __linux__
+#include <link.h>
 #include <sys/sysinfo.h>
 #endif
 #ifdef __APPLE__
@@ -803,7 +806,11 @@ void NormalizeObservations(Observations& o, const HostIdentifiers& host) {
     const auto optionalOk = [&](std::optional<std::string>& value, const char* pattern) {
         if (value && (!Matches(*value, pattern) || !SafeText(*value, host).has_value())) value.reset();
     };
-    for (auto& entry : o.functions) optionalOk(entry.library, "[A-Za-z0-9_.-]{1,64}");
+    for (auto& entry : o.functions) {
+        optionalOk(entry.library, "[A-Za-z0-9_.-]{1,64}");
+        std::erase_if(entry.callers, [&](const std::string& caller) { return !Matches(caller, "[A-Za-z0-9_.-]{1,96}\\+0x[0-9a-f]{1,16}") || !SafeText(caller, host).has_value(); });
+        if (entry.callers.size() > MaxCallers) entry.callers.resize(MaxCallers);
+    }
     clean(o.functions, o.truncated.functions, MaxListedFunctions,
           [&](const FunctionEntry& entry) { return Matches(entry.name, "[A-Za-z0-9_.$]{1,128}") && SafeText(entry.name, host).has_value(); },
           [](const FunctionEntry& a, const FunctionEntry& b) { return a.calls != b.calls ? a.calls > b.calls : std::tie(a.library, a.name) < std::tie(b.library, b.name); });
@@ -935,6 +942,11 @@ std::string RenderReport(const Report& report) {
         json.String("library", entry.library);
         json.String("name", std::string_view(entry.name));
         json.Int("calls", entry.calls);
+        if (!entry.callers.empty()) {
+            json.BeginArray("callers");
+            for (const auto& caller : entry.callers) json.String(nullptr, std::string_view(caller));
+            json.EndArray();
+        }
         json.EndObject();
     }
     json.EndArray();
@@ -1624,7 +1636,7 @@ void Collector::NoteQuitRequested(bool windowClosed) noexcept {
     }
 }
 
-void Collector::NoteMissingFunction(std::string_view library, std::string_view name, std::string_view) {
+void Collector::NoteMissingFunction(std::string_view library, std::string_view name, std::string_view, std::string_view caller) {
     if (!started_) return;
     std::unique_lock guard(tables->mutex, std::defer_lock);
     if (!guard.try_lock_for(settings.tableWait)) {
@@ -1637,8 +1649,10 @@ void Collector::NoteMissingFunction(std::string_view library, std::string_view n
     });
     if (found != list.end()) {
         ++found->calls;
+        if (!caller.empty() && found->callers.size() < MaxCallers && std::ranges::find(found->callers, caller) == found->callers.end()) found->callers.emplace_back(caller);
     } else if (list.size() < TrackedEntries) {
-        list.push_back({library.empty() ? std::nullopt : std::optional<std::string>(library), std::string(name), 1});
+        list.push_back({library.empty() ? std::nullopt : std::optional<std::string>(library), std::string(name), 1, {}});
+        if (!caller.empty()) list.back().callers.emplace_back(caller);
     } else if (tables->droppedFunctionKeys.size() < 4096u) {
         if (tables->droppedFunctionKeys.insert(std::string(library) + "|" + std::string(name)).second) ++tables->dropped.functions;
     } else {
@@ -1876,6 +1890,58 @@ std::string LibraryOf(std::string_view source) {
     return end == std::string_view::npos ? std::string() : std::string(rest.substr(0, end));
 }
 
+std::string GuestCaller(const void* address) {
+    constexpr std::string_view suffix = ".guest.prx";
+    std::string path;
+    std::uintptr_t base = 0;
+    bool executable = false;
+#ifdef _WIN32
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module) || module == nullptr) return {};
+    base = reinterpret_cast<std::uintptr_t>(module);
+    executable = module == GetModuleHandleA(nullptr);
+    char buffer[MAX_PATH]{};
+    const auto length = GetModuleFileNameA(module, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return {};
+    path.assign(buffer, length);
+#elif defined(__APPLE__)
+    Dl_info info{};
+    if (dladdr(address, &info) == 0 || info.dli_fname == nullptr) return {};
+    base = reinterpret_cast<std::uintptr_t>(info.dli_fbase);
+    executable = info.dli_fbase == static_cast<const void*>(_dyld_get_image_header(0));
+    path = info.dli_fname;
+#else
+    Dl_info info{};
+    link_map* map = nullptr;
+    if (dladdr1(address, &info, reinterpret_cast<void**>(&map), RTLD_DL_LINKMAP) == 0 || map == nullptr) return {};
+    base = static_cast<std::uintptr_t>(map->l_addr);
+    path = map->l_name != nullptr ? map->l_name : "";
+    executable = path.empty();
+#endif
+    std::string module = "eboot";
+    if (!executable) {
+        if (!path.ends_with(suffix)) return {};
+        path.resize(path.size() - suffix.size());
+        module = path.substr(path.find_last_of("/\\") + 1);
+    }
+    char offset[24];
+    std::snprintf(offset, sizeof(offset), "+0x%llx", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(address) - base));
+    return module + offset;
+}
+
+std::string FirstGuestCaller() {
+    void* frames[32];
+#ifdef _WIN32
+    const int captured = CaptureStackBackTrace(0, 32, frames, nullptr);
+#else
+    const int captured = backtrace(frames, 32);
+#endif
+    for (int index = 0; index < captured; ++index) {
+        if (auto caller = GuestCaller(frames[index]); !caller.empty()) return caller;
+    }
+    return {};
+}
+
 std::string_view ExportName(std::string_view name) {
     for (const std::string_view suffix : {"_nid_postfix", "_nid_no_patch"}) {
         if (name.ends_with(suffix)) return name.substr(0, name.size() - suffix.size());
@@ -1998,7 +2064,7 @@ extern "C" void LibcRunReportMissingFunction_nid_no_patch(const char* name, cons
         missing.library = source ? LibraryOf(*source) : std::string();
         missing.name = std::string(ExportName(name));
         missing.source = source;
-        collector->NoteMissingFunction(missing.library, missing.name, source.value_or(""));
+        collector->NoteMissingFunction(missing.library, missing.name, source.value_or(""), FirstGuestCaller());
     } catch (...) {
     }
 }
