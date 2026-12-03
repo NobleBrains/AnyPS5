@@ -347,6 +347,7 @@ public:
     bool HasCachedStorageImages() const;
     bool HoldsReleasedTexture() const;
     std::uint32_t TableElements() const { return tableElements[0] + tableElements[1]; }
+    std::uint64_t StagedBytes() const { return guestMemory.StagedBytes(); }
     const std::vector<std::uint32_t>& LayoutKey() const { return layoutKey; }
     const std::vector<std::uint32_t>& FragmentLayoutKey() const { return fragmentLayoutKey; }
     // Debug aid: each bound guest resource with the fraction of sampled bytes that are nonzero.
@@ -917,11 +918,13 @@ public:
     static std::uint64_t TableElementBudget();
     static constexpr std::size_t InitialEntries = 1024;
     static constexpr std::size_t MaximumEntries = 16384;
+    static constexpr std::chrono::milliseconds StagedIdleTime{2000};
 
 private:
     void erase(const Key& key);
     void noteMiss(const Key& key);
     void dropReleasedTextures(std::vector<std::shared_ptr<ShaderResources>>* evicted);
+    void dropIdleStaged(std::vector<std::shared_ptr<ShaderResources>>* evicted);
     void noteEvicted(const Key& key);
     void noteReturn(const Key& key);
     void noteUse(const Key& key);
@@ -951,7 +954,12 @@ private:
         }
     };
     mutable AgcDriver::Mutex mutex;
-    std::list<std::pair<Key, std::shared_ptr<ShaderResources>>> entries;
+    struct Entry {
+        Key first;
+        std::shared_ptr<ShaderResources> second;
+        std::chrono::steady_clock::time_point used;
+    };
+    std::list<Entry> entries;
     std::unordered_map<Key, decltype(entries)::iterator, KeyHash> index;
     std::size_t capacity = 0;
     bool fixedCapacity = false;

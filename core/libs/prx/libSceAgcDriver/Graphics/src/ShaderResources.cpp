@@ -5504,6 +5504,7 @@ std::shared_ptr<ShaderResources> ResourceCache::Find(const Key& key) {
         return nullptr;
     }
     entries.splice(entries.begin(), entries, found->second);
+    found->second->used = std::chrono::steady_clock::now();
     noteUse(key);
     return found->second->second;
 }
@@ -5693,7 +5694,7 @@ void ResourceCache::Insert(const Key& key, std::shared_ptr<ShaderResources> reso
         entries.erase(found->second);
         index.erase(found);
     }
-    entries.emplace_front(key, std::move(resources));
+    entries.push_front(Entry{key, std::move(resources), std::chrono::steady_clock::now()});
     index.emplace(key, entries.begin());
     if (capacity == 0) {
         const char* value = std::getenv("APS5_RESOURCE_CACHE_ENTRIES");
@@ -5708,6 +5709,7 @@ void ResourceCache::Insert(const Key& key, std::shared_ptr<ShaderResources> reso
         index.erase(entries.back().first);
         entries.pop_back();
     }
+    dropIdleStaged(evicted);
     if (entries.front().second->TableElements() == 0) return;
     std::uint64_t tables = 0;
     for (const auto& entry : entries) tables += entry.second->TableElements();
@@ -5770,12 +5772,33 @@ void ResourceCache::dropReleasedTextures(std::vector<std::shared_ptr<ShaderResou
     }
 }
 
+void ResourceCache::dropIdleStaged(std::vector<std::shared_ptr<ShaderResources>>* evicted) {
+    const auto limit = StagingShadowLimit();
+    const auto target = limit - limit / 4u;
+    if (StagingShadowBytes() <= target) return;
+    std::uint64_t staged = 0;
+    for (const auto& entry : entries) staged += entry.second->StagedBytes();
+    const auto idleSince = std::chrono::steady_clock::now() - StagedIdleTime;
+    for (auto it = std::prev(entries.end()); staged > target && it != entries.begin() && it->used < idleSince;) {
+        const auto bytes = it->second->StagedBytes();
+        if (bytes == 0) {
+            --it;
+            continue;
+        }
+        staged -= bytes;
+        if (evicted != nullptr) evicted->push_back(std::move(it->second));
+        index.erase(it->first);
+        it = std::prev(entries.erase(it));
+    }
+}
+
 bool ResourceCache::Touch(const Key& key) {
     resourceCacheTouches.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(mutex);
     const auto found = index.find(key);
     if (found == index.end()) return false;
     entries.splice(entries.begin(), entries, found->second);
+    found->second->used = std::chrono::steady_clock::now();
     noteUse(key);
     return true;
 }

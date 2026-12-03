@@ -249,6 +249,8 @@ HostImportsProof HostImportsIdentity(const Context& context);
 std::uint64_t RetiredImportSerial();
 void SetDeviceLocalFullForTests(bool full);
 std::uint64_t StagingShadowsRefused();
+std::uint64_t StagingShadowBytes();
+std::uint64_t StagingShadowLimit();
 std::uint64_t ChangedCopySnapshotBytes();
 std::uint64_t ChangedCopySnapshotsMade();
 
@@ -514,6 +516,11 @@ public:
     bool HasStagedCopies() const {
         for (const auto& region : regions) if (region.gpuCopy && region.deviceLocal) return true;
         return false;
+    }
+    std::uint64_t StagedBytes() const {
+        std::uint64_t bytes = 0;
+        for (const auto& region : regions) if (region.deviceLocal && region.buffer != nullptr) bytes += region.end - region.begin;
+        return bytes;
     }
     void MarkStagedWrites() const;
     void NoteCarriedShadows(const Recorder& recorder) const;

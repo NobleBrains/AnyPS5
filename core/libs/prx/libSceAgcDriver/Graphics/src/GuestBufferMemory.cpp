@@ -9379,6 +9379,14 @@ std::uint64_t StagingShadowsRefused() {
     return Copies().stagingRefused.load(std::memory_order_relaxed);
 }
 
+std::uint64_t StagingShadowBytes() {
+    return liveShadowBytes.load(std::memory_order_relaxed);
+}
+
+std::uint64_t StagingShadowLimit() {
+    return liveShadowLimit.load(std::memory_order_relaxed);
+}
+
 std::uint64_t ChangedCopySnapshotBytes() {
     return changedCopySnapshotBytes.load(std::memory_order_relaxed);
 }
