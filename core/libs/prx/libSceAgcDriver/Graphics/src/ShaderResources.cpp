@@ -5709,6 +5709,7 @@ void ResourceCache::Insert(const Key& key, std::shared_ptr<ShaderResources> reso
         index.erase(entries.back().first);
         entries.pop_back();
     }
+    std::fprintf(stderr, "[dbg] Insert cache=%p entries=%zu liveShadow=%llu\n", static_cast<void*>(this), entries.size(), static_cast<unsigned long long>(StagingShadowBytes()));
     dropIdleStaged(evicted);
     if (entries.front().second->TableElements() == 0) return;
     std::uint64_t tables = 0;
@@ -5779,6 +5780,7 @@ void ResourceCache::dropIdleStaged(std::vector<std::shared_ptr<ShaderResources>>
     std::uint64_t staged = 0;
     for (const auto& entry : entries) staged += entry.second->StagedBytes();
     const auto idleSince = std::chrono::steady_clock::now() - StagedIdleTime;
+    std::fprintf(stderr, "[dbg] drop cache=%p target=%llu liveShadow=%llu stagedInEntries=%llu entries=%zu lruIdle=%d\n", static_cast<void*>(this), static_cast<unsigned long long>(target), static_cast<unsigned long long>(StagingShadowBytes()), static_cast<unsigned long long>(staged), entries.size(), entries.size() > 1 && std::prev(entries.end())->used < idleSince ? 1 : 0);
     for (auto it = std::prev(entries.end()); staged > target && it != entries.begin() && it->used < idleSince;) {
         const auto bytes = it->second->StagedBytes();
         if (bytes == 0) {
