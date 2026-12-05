@@ -5501,6 +5501,7 @@ std::shared_ptr<ShaderResources> ResourceCache::Find(const Key& key) {
     if (found == index.end()) {
         noteReturn(key);
         noteMiss(key);
+        dropIdleStaged(nullptr);
         return nullptr;
     }
     entries.splice(entries.begin(), entries, found->second);
@@ -5775,7 +5776,7 @@ void ResourceCache::dropReleasedTextures(std::vector<std::shared_ptr<ShaderResou
 void ResourceCache::dropIdleStaged(std::vector<std::shared_ptr<ShaderResources>>* evicted) {
     const auto limit = StagingShadowLimit();
     const auto target = limit - limit / 4u;
-    if (StagingShadowBytes() <= target) return;
+    if (entries.empty() || StagingShadowBytes() <= target) return;
     std::uint64_t staged = 0;
     for (const auto& entry : entries) staged += entry.second->StagedBytes();
     const auto idleSince = std::chrono::steady_clock::now() - StagedIdleTime;
