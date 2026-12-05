@@ -1,14 +1,26 @@
 #include "prx/libc/include/Api.hpp"
+#include "prx/libc/include/GuestArena.hpp"
+#ifndef _WIN32
+#include "prx/libc/include/GuestWriteWatch.hpp"
+#endif
 #include "prx/libc/include/LibcxxConditionForwards.hpp"
 #include "prx/libkernel/include/Api.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -44,6 +56,169 @@ struct LibcxxConditionForwardsGuard {
     LibcxxConditionForwardsGuard(const LibcxxConditionForwardsGuard&) = delete;
     LibcxxConditionForwardsGuard& operator=(const LibcxxConditionForwardsGuard&) = delete;
 };
+
+class ProtectedPages {
+public:
+    explicit ProtectedPages(std::size_t count) : pageCount(count) {
+#ifdef _WIN32
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        pageSize = info.dwPageSize;
+        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * pageCount, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        Require(base != nullptr, "VirtualAlloc failed");
+#else
+        const long size = sysconf(_SC_PAGESIZE);
+        Require(size > 0, "sysconf(_SC_PAGESIZE) failed");
+        pageSize = static_cast<std::size_t>(size);
+        void* mapped = mmap(nullptr, pageSize * pageCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        Require(mapped != MAP_FAILED, "mmap failed");
+        base = static_cast<unsigned char*>(mapped);
+#endif
+    }
+
+    ~ProtectedPages() {
+#ifdef _WIN32
+        if (base) VirtualFree(base, 0, MEM_RELEASE);
+#else
+        if (base) munmap(base, pageSize * pageCount);
+#endif
+    }
+
+    unsigned char* Page(std::size_t index) { return base + index * pageSize; }
+    std::size_t PageSize() const { return pageSize; }
+
+    void ProtectReadOnly(std::size_t index) {
+#ifdef _WIN32
+        DWORD previous = 0;
+        Require(VirtualProtect(Page(index), pageSize, PAGE_READONLY, &previous) != 0, "VirtualProtect failed");
+#else
+        Require(mprotect(Page(index), pageSize, PROT_READ) == 0, "mprotect failed");
+#endif
+    }
+
+private:
+    unsigned char* base = nullptr;
+    std::size_t pageSize = 0;
+    std::size_t pageCount = 0;
+};
+
+std::uintptr_t g_hostWriteAddr = 0;
+std::size_t g_hostWriteBytes = 0;
+std::size_t g_hostWriteHits = 0;
+
+void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
+    if (address == g_hostWriteAddr && bytes == g_hostWriteBytes) ++g_hostWriteHits;
+    errno = EIO;
+}
+
+void TestHostWriteGuards() {
+    auto expectRejected = [](auto&& fn, const char* label) {
+        g_hostWriteHits = 0;
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(&HostWriteHook);
+        errno = EINVAL;
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
+        Require(threw, label);
+        Require(errno == EINVAL, "rejected condition op modified errno");
+        Require(g_hostWriteHits == 1, "rejected condition op did not open HostWrite before GuestWritable");
+    };
+
+    {
+        ProtectedPages pages(1);
+        auto* roCond = reinterpret_cast<PthreadCond*>(pages.Page(0));
+        *roCond = nullptr;
+        pages.ProtectReadOnly(0);
+
+        g_hostWriteAddr = reinterpret_cast<std::uintptr_t>(roCond);
+        g_hostWriteBytes = sizeof(PthreadCond);
+        expectRejected([&] { _ZNSt3__118condition_variable10notify_oneEv_nid_postfix(roCond); }, "read-only notify_one not rejected");
+        expectRejected([&] { _ZNSt3__118condition_variable10notify_allEv_nid_postfix(roCond); }, "read-only notify_all not rejected");
+        expectRejected([&] { _ZNSt3__118condition_variableD1Ev_nid_postfix(roCond); }, "read-only cond destructor not rejected");
+        Require(*roCond == nullptr, "read-only condition mutated");
+    }
+
+    {
+        ProtectedPages pages(2);
+        auto* rwCond = reinterpret_cast<PthreadCond*>(pages.Page(0));
+        *rwCond = nullptr;
+        auto* roMutex = reinterpret_cast<PthreadMutex*>(pages.Page(1));
+        *roMutex = nullptr;
+        pages.ProtectReadOnly(1);
+        auto* rwLock = reinterpret_cast<GuestUniqueLock*>(pages.Page(0) + 64);
+        rwLock->mutex = roMutex;
+        rwLock->owns = true;
+
+        g_hostWriteAddr = reinterpret_cast<std::uintptr_t>(roMutex);
+        g_hostWriteBytes = sizeof(PthreadMutex);
+        expectRejected([&] { _ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE_nid_postfix(rwCond, rwLock); },
+                       "wait with read-only mutex not rejected");
+        expectRejected([&] {
+            _ZNSt3__118condition_variable15__do_timed_waitERNS_11unique_lockINS_5mutexEEENS_6chrono10time_pointINS5_12system_clockENS5_8durationIxNS_5ratioILl1ELl1000000000EEEEEEE_nid_postfix(
+                rwCond, rwLock, -1);
+        }, "timed_wait with read-only mutex not rejected");
+    }
+
+    {
+        ProtectedPages pages(1);
+        auto* rwCond = reinterpret_cast<PthreadCond*>(pages.Page(0));
+        auto* rwMutex = reinterpret_cast<PthreadMutex*>(pages.Page(0) + 64);
+        auto* rwLock = reinterpret_cast<GuestUniqueLock*>(pages.Page(0) + 128);
+        *rwCond = nullptr;
+        *rwMutex = nullptr;
+        Require(pthread_mutex_init_nid_postfix(rwMutex, nullptr) == 0, "mapped mutex init failed");
+        rwLock->mutex = rwMutex;
+        rwLock->owns = true;
+
+        g_hostWriteAddr = reinterpret_cast<std::uintptr_t>(rwCond);
+        g_hostWriteBytes = sizeof(PthreadCond);
+        g_hostWriteHits = 0;
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(&HostWriteHook);
+        errno = EINVAL;
+        _ZNSt3__118condition_variable10notify_oneEv_nid_postfix(rwCond);
+        Require(errno == EINVAL && g_hostWriteHits >= 1, "writable notify_one HostWrite/errno check failed");
+        g_hostWriteHits = 0;
+        errno = EINVAL;
+        _ZNSt3__118condition_variable10notify_allEv_nid_postfix(rwCond);
+        Require(errno == EINVAL && g_hostWriteHits >= 1, "writable notify_all HostWrite/errno check failed");
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
+
+        Require(pthread_mutex_lock_nid_postfix(rwMutex) == 0, "mapped mutex lock failed");
+        g_hostWriteAddr = reinterpret_cast<std::uintptr_t>(rwMutex);
+        g_hostWriteBytes = sizeof(PthreadMutex);
+        g_hostWriteHits = 0;
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(&HostWriteHook);
+        errno = EINVAL;
+        _ZNSt3__118condition_variable15__do_timed_waitERNS_11unique_lockINS_5mutexEEENS_6chrono10time_pointINS5_12system_clockENS5_8durationIxNS_5ratioILl1ELl1000000000EEEEEEE_nid_postfix(
+            rwCond, rwLock, -1);
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
+        Require(errno == EINVAL && g_hostWriteHits >= 1, "writable timed_wait HostWrite/errno check failed");
+        Require(pthread_mutex_unlock_nid_postfix(rwMutex) == 0, "mapped mutex unlock failed");
+        _ZNSt3__118condition_variableD1Ev_nid_postfix(rwCond);
+
+#ifndef _WIN32
+        if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
+            GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pages.Page(0), pages.PageSize());
+            if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(pages.Page(0)), pages.PageSize())) {
+                *rwCond = nullptr;
+                const auto ignore = [](void*, std::uintptr_t, std::uintptr_t) {};
+                GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(pages.Page(0)), pages.PageSize(), ignore, nullptr);
+                GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(pages.Page(0)), pages.PageSize(), ignore, nullptr);
+                errno = EINVAL;
+                _ZNSt3__118condition_variable10notify_oneEv_nid_postfix(rwCond);
+                Require(errno == EINVAL, "write-watched notify_one modified errno");
+                _ZNSt3__118condition_variableD1Ev_nid_postfix(rwCond);
+            }
+            GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pages.Page(0), pages.PageSize());
+        }
+#endif
+        Require(pthread_mutex_destroy_nid_postfix(rwMutex) == 0, "mapped mutex destroy failed");
+    }
+}
 
 }
 
@@ -199,5 +374,6 @@ int main() {
     }
 
     Require(pthread_mutex_destroy_nid_postfix(&mutex) == 0, "pthread mutex destroy failed");
+    TestHostWriteGuards();
     return 0;
 }

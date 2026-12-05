@@ -1,14 +1,25 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/LibcxxConditionForwards.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 
 namespace {
+
+class PreservedErrno {
+public:
+    PreservedErrno() : value(errno) {}
+    ~PreservedErrno() { errno = value; }
+
+private:
+    int value;
+};
 
 std::atomic<const LibcxxConditionForwards_nid_no_patch*> registeredForwards{nullptr};
 
@@ -19,8 +30,11 @@ const LibcxxConditionForwards_nid_no_patch& Kernel(const char* function) {
 }
 
 PthreadCond* CheckedCondition(PthreadCond* self, const char* function) {
-    if (reinterpret_cast<std::uintptr_t>(self) % alignof(PthreadCond) != 0 ||
-        !GuestWritable_nid_no_patch(self, sizeof(PthreadCond)))
+    if (reinterpret_cast<std::uintptr_t>(self) % alignof(PthreadCond) != 0)
+        throw std::invalid_argument(std::string(function) + ": invalid condition variable address");
+    PreservedErrno savedErrno;
+    const GuestArena::HostWrite write(self, sizeof(PthreadCond));
+    if (!write.Open() || !GuestWritable_nid_no_patch(self, sizeof(PthreadCond)))
         throw std::invalid_argument(std::string(function) + ": invalid condition variable address");
     return self;
 }
@@ -36,8 +50,11 @@ PthreadMutex* CheckedLock(const void* lock, const char* function) {
     GuestUniqueLock value{};
     if (reinterpret_cast<std::uintptr_t>(lock) % alignof(GuestUniqueLock) != 0 ||
         !GuestCopyIn_nid_no_patch(&value, lock, sizeof(value)) || !value.owns ||
-        reinterpret_cast<std::uintptr_t>(value.mutex) % alignof(PthreadMutex) != 0 ||
-        !GuestWritable_nid_no_patch(value.mutex, sizeof(PthreadMutex)))
+        reinterpret_cast<std::uintptr_t>(value.mutex) % alignof(PthreadMutex) != 0)
+        throw std::invalid_argument(std::string(function) + ": unique_lock does not own a valid mutex");
+    PreservedErrno savedErrno;
+    const GuestArena::HostWrite write(value.mutex, sizeof(PthreadMutex));
+    if (!write.Open() || !GuestWritable_nid_no_patch(value.mutex, sizeof(PthreadMutex)))
         throw std::invalid_argument(std::string(function) + ": unique_lock does not own a valid mutex");
     return value.mutex;
 }
