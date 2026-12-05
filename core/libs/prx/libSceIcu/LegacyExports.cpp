@@ -3,6 +3,7 @@
 #include "prx/libSceIcu/DefaultLocaleName.hpp"
 #include "prx/libSceIcu/Enumeration.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 #include "cmemory.h"
 #include "unicode/ucnv.h"
 #include <putilimp.h>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -8049,28 +8051,28 @@ int APS5_VABI utrace_exit_nid_postfix() {
 
 std::int32_t APS5_VABI ures_getFunctionalEquivalent_nid_postfix(char* result, std::int32_t resultCapacity, const char* path, const char* resName, const char* keyword, const char* locid, std::int8_t* isAvailable, std::int8_t omitDefault, std::int32_t* status) {
     if (!status) APS5_INVALID_ARG_EX;
+    struct ErrnoRestore {
+        int saved = errno;
+        ~ErrnoRestore() { errno = saved; }
+    } const restoreErrno;
     std::int32_t currentStatus = 0;
-    const int savedErrno = errno;
-    const bool statusReadable = GuestCopyIn_nid_no_patch(&currentStatus, status, sizeof(currentStatus));
-    errno = savedErrno;
-    if (!statusReadable) APS5_INVALID_ARG_EX;
+    if (!GuestCopyIn_nid_no_patch(&currentStatus, status, sizeof(currentStatus))) APS5_INVALID_ARG_EX;
     if (currentStatus > 0) return 0;
-    const bool statusWritable = GuestWritable_nid_no_patch(status, sizeof(*status));
-    errno = savedErrno;
-    if (!statusWritable) APS5_INVALID_ARG_EX;
+    const GuestArena::HostWrite statusWrite(status, sizeof(*status));
+    if (!statusWrite.Open() || !GuestWritable_nid_no_patch(status, sizeof(*status))) APS5_INVALID_ARG_EX;
     if (result == nullptr ? resultCapacity != 0 : resultCapacity < 0) {
         *status = U_ILLEGAL_ARGUMENT_ERROR;
         return 0;
     }
+    std::optional<GuestArena::HostWrite> resultWrite;
     if (result != nullptr && resultCapacity > 0) {
-        const bool resultWritable = GuestWritable_nid_no_patch(result, static_cast<std::size_t>(resultCapacity));
-        errno = savedErrno;
-        if (!resultWritable) APS5_INVALID_ARG_EX;
+        resultWrite.emplace(result, static_cast<std::size_t>(resultCapacity));
+        if (!resultWrite->Open() || !GuestWritable_nid_no_patch(result, static_cast<std::size_t>(resultCapacity))) APS5_INVALID_ARG_EX;
     }
+    std::optional<GuestArena::HostWrite> availableWrite;
     if (isAvailable != nullptr) {
-        const bool availableWritable = GuestWritable_nid_no_patch(isAvailable, sizeof(*isAvailable));
-        errno = savedErrno;
-        if (!availableWritable) APS5_INVALID_ARG_EX;
+        availableWrite.emplace(isAvailable, sizeof(*isAvailable));
+        if (!availableWrite->Open() || !GuestWritable_nid_no_patch(isAvailable, sizeof(*isAvailable))) APS5_INVALID_ARG_EX;
     }
     if (!locid) locid = Icu::DefaultLocaleName();
     char scratch = 0;
