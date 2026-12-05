@@ -66,6 +66,7 @@
 #include "prx/libSceLibreSsl/ErrorQueue.hpp"
 #include "prx/libSceLibreSsl/include/SslInternal.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -151,8 +152,20 @@ void CopyGuestBytesOut(void* destination, const void* source, std::size_t bytes,
     if (bytes != 0 && !GuestCopyOut_nid_no_patch(destination, source, bytes)) NotImplementedAt_nid_no_patch(caller, __FILE__, __LINE__);
 }
 
+bool IsGuestWritable(void* guest, std::size_t bytes) {
+    if (bytes == 0) return true;
+    const int savedErrno = errno;
+    bool ok = false;
+    {
+        const GuestArena::HostWrite write(guest, bytes);
+        ok = write.Open() && GuestWritable_nid_no_patch(guest, bytes);
+    }
+    errno = savedErrno;
+    return ok;
+}
+
 void RequireGuestWritableBytes(void* guest, std::size_t bytes, const char* caller) {
-    if (bytes != 0 && !GuestWritable_nid_no_patch(guest, bytes)) NotImplementedAt_nid_no_patch(caller, __FILE__, __LINE__);
+    if (!IsGuestWritable(guest, bytes)) NotImplementedAt_nid_no_patch(caller, __FILE__, __LINE__);
 }
 
 template <typename T>
@@ -670,7 +683,7 @@ int APS5_VABI writeMemory(Bio* bio, const char* source, int size) {
         std::vector<char> prefix(previous.length);
         if ((count != 0 && !GuestCopyIn_nid_no_patch(incoming.data(), source, count)) ||
             (previous.length != 0 && !GuestCopyIn_nid_no_patch(prefix.data(), previous.data, previous.length)) ||
-            (previous.data && previous.capacity != 0 && !GuestWritable_nid_no_patch(previous.data, previous.capacity))) {
+            (previous.data && previous.capacity != 0 && !IsGuestWritable(previous.data, previous.capacity))) {
             free_nid_postfix(data);
             NotImplementedAt_nid_no_patch(__func__, __FILE__, __LINE__);
         }

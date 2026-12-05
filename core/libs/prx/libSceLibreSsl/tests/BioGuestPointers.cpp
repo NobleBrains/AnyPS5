@@ -2,6 +2,7 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 
 #include <array>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -720,10 +722,183 @@ void CheckBioGuestPointers() {
     }
 }
 
+void CheckBioHostWriteGuards() {
+    struct MappedPage {
+        void* ptr = nullptr;
+        std::size_t size = 0;
+
+        explicit MappedPage(bool readOnly) {
+#ifdef _WIN32
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            size = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
+            ptr = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            Require(ptr != nullptr);
+            if (readOnly) {
+                DWORD prev = 0;
+                Require(VirtualProtect(ptr, size, PAGE_READONLY, &prev) != 0);
+            }
+#else
+            const long page = sysconf(_SC_PAGESIZE);
+            size = static_cast<std::size_t>(page > 0 ? page : 4096);
+            ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            Require(ptr != MAP_FAILED);
+            if (readOnly) Require(mprotect(ptr, size, PROT_READ) == 0);
+#endif
+        }
+
+        ~MappedPage() {
+            if (!ptr) return;
+#ifdef _WIN32
+            VirtualFree(ptr, 0, MEM_RELEASE);
+#else
+            munmap(ptr, size);
+#endif
+        }
+
+        void SetReadOnly() {
+#ifdef _WIN32
+            DWORD prev = 0;
+            Require(VirtualProtect(ptr, size, PAGE_READONLY, &prev) != 0);
+#else
+            Require(mprotect(ptr, size, PROT_READ) == 0);
+#endif
+        }
+    };
+
+    struct HookState {
+        std::uintptr_t address = 0;
+        std::size_t bytes = 0;
+        std::size_t hits = 0;
+    };
+    static HookState* activeHook = nullptr;
+    auto installHook = [](HookState& state) {
+        activeHook = &state;
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch([](std::uintptr_t address, std::size_t bytes) {
+            if (activeHook && address == activeHook->address && bytes == activeHook->bytes) ++activeHook->hits;
+            errno = EIO;
+        });
+    };
+    auto clearHook = []() {
+        GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
+        activeHook = nullptr;
+    };
+
+    const BioMethod* memMethod = BIO_s_mem_nid_postfix();
+    Require(memMethod != nullptr && memMethod->write != nullptr);
+
+    MappedPage roBioPage(false);
+    auto* roBio = static_cast<Bio*>(roBioPage.ptr);
+    std::memset(roBio, 0, sizeof(Bio));
+    roBio->method = memMethod;
+    roBio->initialized = 1;
+    roBio->references = 1;
+    roBioPage.SetReadOnly();
+
+    {
+        HookState hook{reinterpret_cast<std::uintptr_t>(roBio), sizeof(Bio), 0};
+        installHook(hook);
+        errno = 71;
+        bool threw = false;
+        try {
+            (void)BIO_ctrl_nid_postfix(roBio, 11, 0, nullptr);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        clearHook();
+        Require(threw);
+        Require(errno == 71);
+        Require(hook.hits == 1);
+    }
+
+    MappedPage rwBioPage(false);
+    auto* rwBio = static_cast<Bio*>(rwBioPage.ptr);
+    auto* rwBuf = reinterpret_cast<BioBuffer*>(static_cast<std::byte*>(rwBioPage.ptr) + 256);
+    std::memset(rwBio, 0, sizeof(Bio));
+    std::memset(rwBuf, 0, sizeof(BioBuffer));
+    rwBio->method = memMethod;
+    rwBio->initialized = 1;
+    rwBio->references = 1;
+    rwBio->data = rwBuf;
+
+    {
+        HookState hook{reinterpret_cast<std::uintptr_t>(rwBio), sizeof(Bio), 0};
+        installHook(hook);
+        errno = 71;
+        Require(BIO_ctrl_nid_postfix(rwBio, 11, 0, nullptr) == 1);
+        clearHook();
+        Require(errno == 71);
+        Require(hook.hits >= 1);
+    }
+
+    MappedPage roDataPage(false);
+    std::memcpy(roDataPage.ptr, "ab", 2);
+    roDataPage.SetReadOnly();
+    rwBuf->length = 2;
+    rwBuf->data = static_cast<char*>(roDataPage.ptr);
+    rwBuf->capacity = 2;
+
+    {
+        HookState hook{reinterpret_cast<std::uintptr_t>(roDataPage.ptr), 2, 0};
+        installHook(hook);
+        errno = 73;
+        bool threw = false;
+        try {
+            (void)memMethod->write(rwBio, "cde", 3);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        clearHook();
+        Require(threw);
+        Require(errno == 73);
+        Require(hook.hits == 1);
+        Require(rwBuf->data == static_cast<char*>(roDataPage.ptr));
+        Require(rwBuf->length == 2 && rwBuf->capacity == 2);
+    }
+
+    auto* heapData = static_cast<char*>(calloc_nid_postfix(2, 1));
+    Require(heapData != nullptr);
+    std::memcpy(heapData, "ab", 2);
+    rwBuf->length = 2;
+    rwBuf->data = heapData;
+    rwBuf->capacity = 2;
+
+    {
+        HookState hook{reinterpret_cast<std::uintptr_t>(heapData), 2, 0};
+        installHook(hook);
+        errno = 73;
+        Require(memMethod->write(rwBio, "cde", 3) == 3);
+        clearHook();
+        Require(errno == 73);
+        Require(hook.hits == 3);
+        Require(rwBuf->length == 5 && rwBuf->data != nullptr && std::memcmp(rwBuf->data, "abcde", 5) == 0);
+        free_nid_postfix(rwBuf->data);
+        rwBuf->data = nullptr;
+        rwBuf->length = 0;
+        rwBuf->capacity = 0;
+    }
+
+#ifndef _WIN32
+    if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
+        GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwBioPage.ptr, rwBioPage.size);
+        if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwBioPage.ptr), rwBioPage.size)) {
+            const auto ignore = [](void*, std::uintptr_t, std::uintptr_t) {};
+            GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(rwBioPage.ptr), rwBioPage.size, ignore, nullptr);
+            GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(rwBioPage.ptr), rwBioPage.size, ignore, nullptr);
+            Require(BIO_ctrl_nid_postfix(rwBio, 11, 0, nullptr) == 1);
+        }
+        GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(rwBioPage.ptr, rwBioPage.size);
+    }
+#endif
+
+    Require(allocations == 0);
+}
+
 }
 
 int main() {
     InitializeHeap();
     CheckBioGuestPointers();
+    CheckBioHostWriteGuards();
     std::puts("LibreSSL BIO guest pointers: ok");
 }
