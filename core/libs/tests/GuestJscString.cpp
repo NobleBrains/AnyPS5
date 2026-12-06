@@ -239,6 +239,17 @@ static void UnmappedHandles() {
     errno = 71;
     Require(Faults([unmapped] { JSStringRetain_nid_postfix(unmapped); }) && errno == 71);
     errno = 71;
+    Require(Faults([unmapped] { JSStringRelease_nid_postfix(unmapped); }) && errno == 71);
+    errno = 71;
+    Require(Faults([unmapped] { (void)JSStringGetMaximumUTF8CStringSize_nid_postfix(unmapped); }) && errno == 71);
+    char unchanged = '!';
+    errno = 71;
+    Require(JSStringGetUTF8CString_nid_postfix(unmapped, &unchanged, 1) == 0 && unchanged == '!' && errno == 71);
+    errno = 71;
+    Require(!JSStringIsEqualToUTF8CString(unmapped, nullptr) && errno == 71);
+    errno = 71;
+    Require(!JSStringIsEqualToUTF8CString(unmapped, "ok") && errno == 71);
+    errno = 71;
     Require(JSStringGetLength_nid_postfix(unmapped) == 0 && errno == 71);
     errno = 71;
     Require(JSStringGetCharactersPtr_nid_postfix(unmapped) == nullptr && errno == 71);

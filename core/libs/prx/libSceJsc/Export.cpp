@@ -163,7 +163,9 @@ GuestJSString* APS5_VABI JSStringRetain_nid_postfix(GuestJSString* string) {
 
 void APS5_VABI JSStringRelease_nid_postfix(GuestJSString* string) {
     if (!string) throw std::invalid_argument("JSStringRelease: null string");
-    if (string->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete string;
+    auto* checked = const_cast<GuestJSString*>(ReadableString(string));
+    if (!checked) throw std::invalid_argument("JSStringRelease: unreadable string");
+    if (checked->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete checked;
 }
 
 std::size_t APS5_VABI JSStringGetLength_nid_postfix(const GuestJSString* string) {
@@ -178,12 +180,15 @@ const std::uint16_t* APS5_VABI JSStringGetCharactersPtr_nid_postfix(const GuestJ
 
 std::size_t APS5_VABI JSStringGetMaximumUTF8CStringSize_nid_postfix(const GuestJSString* string) {
     if (!string) throw std::invalid_argument("JSStringGetMaximumUTF8CStringSize: null string");
-    const auto length = static_cast<std::uint32_t>(string->characters.size() - 1);
+    const auto* checked = ReadableString(string);
+    if (!checked) throw std::invalid_argument("JSStringGetMaximumUTF8CStringSize: unreadable string");
+    const auto length = static_cast<std::uint32_t>(checked->characters.size() - 1);
     return static_cast<std::uint32_t>(length * 3u + 1u);
 }
 
 std::size_t APS5_VABI JSStringGetUTF8CString_nid_postfix(const GuestJSString* string, char* buffer, std::size_t bufferSize) {
-    if (!string || !buffer || !bufferSize) return 0;
+    const auto* checked = ReadableString(string);
+    if (!checked || !buffer || !bufferSize) return 0;
     std::array<char, 4096> staging{};
     std::size_t pending = 0;
     std::size_t written = 0;
@@ -201,17 +206,17 @@ std::size_t APS5_VABI JSStringGetUTF8CString_nid_postfix(const GuestJSString* st
         pending = 0;
         return true;
     };
-    const auto count = string->characters.size() - 1;
+    const auto count = checked->characters.size() - 1;
     bool failed = false;
     for (std::size_t index = 0; index < count; ++index) {
-        std::uint32_t codepoint = string->characters[index];
+        std::uint32_t codepoint = checked->characters[index];
         if (codepoint >= 0xD800 && codepoint <= 0xDBFF) {
-            const bool paired = index + 1 < count && string->characters[index + 1] >= 0xDC00 && string->characters[index + 1] <= 0xDFFF;
+            const bool paired = index + 1 < count && checked->characters[index + 1] >= 0xDC00 && checked->characters[index + 1] <= 0xDFFF;
             if (!paired) {
                 failed = true;
                 break;
             }
-            const auto low = string->characters[index + 1];
+            const auto low = checked->characters[index + 1];
             codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + low - 0xDC00;
             ++index;
         } else if (codepoint >= 0xDC00 && codepoint <= 0xDFFF) {
@@ -240,11 +245,13 @@ bool APS5_VABI JSStringIsEqual(const GuestJSString* first, const GuestJSString* 
 }
 
 bool APS5_VABI JSStringIsEqualToUTF8CString(const GuestJSString* string, const char* text) {
-    if (!text) return string && string->nullString;
+    const auto* checked = ReadableString(string);
+    if (!checked) return false;
+    if (!text) return checked->nullString;
     std::size_t length = 0;
     if (!GuestTextLength(text, length)) return false;
     const auto other = Decode(text);
-    return Equal(string, other.get());
+    return Equal(checked, other.get());
 }
 
 int APS5_VABI _ZN3JSC7JSProxy13visitChildrenEPNS_6JSCellERNS_11SlotVisitorE() {
