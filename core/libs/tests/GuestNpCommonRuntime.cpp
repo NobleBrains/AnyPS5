@@ -2686,6 +2686,51 @@ void TestGetNthCharGuestPointers() {
         "long text spanning multiple chunks locates the target character");
 }
 
+void TestHeapGuestPointers() {
+    auto* const unmappedHeap = reinterpret_cast<NpHeap*>(std::uintptr_t{0x10});
+    const auto* const unmappedText = reinterpret_cast<const char*>(std::uintptr_t{0x10});
+    errno = 71;
+    Require(_sceNpHeapMalloc(nullptr, 16) == nullptr && errno == 71, "_sceNpHeapMalloc rejects null heap");
+    errno = 71;
+    Require(_sceNpHeapMalloc(unmappedHeap, 16) == nullptr && errno == 71, "_sceNpHeapMalloc rejects unreadable heap");
+    errno = 71;
+    Require(_sceNpHeapRealloc(nullptr, nullptr, 16) == nullptr && errno == 71, "_sceNpHeapRealloc rejects null heap");
+    errno = 71;
+    Require(_sceNpHeapRealloc(unmappedHeap, nullptr, 16) == nullptr && errno == 71, "_sceNpHeapRealloc rejects unreadable heap");
+    errno = 71;
+    _sceNpHeapFree(nullptr, reinterpret_cast<void*>(std::uintptr_t{0x10}));
+    Require(errno == 71, "_sceNpHeapFree ignores null heap");
+    errno = 71;
+    _sceNpHeapFree(unmappedHeap, reinterpret_cast<void*>(std::uintptr_t{0x10}));
+    Require(errno == 71, "_sceNpHeapFree ignores unreadable heap");
+    errno = 71;
+    Require(_sceNpHeapStrdup(unmappedHeap, "abc") == nullptr && errno == 71, "_sceNpHeapStrdup rejects unreadable heap");
+    errno = 71;
+    Require(_sceNpHeapStrndup(unmappedHeap, "abc", 2) == nullptr && errno == 71, "_sceNpHeapStrndup rejects unreadable heap");
+
+    std::array<std::uint8_t, 0x4000> backing {};
+    NpHeap heap {};
+    Require(sceNpHeapInit(&heap, backing.data(), backing.size(), "np-heap-guest") == 0, "a heap is created for guest pointer checks");
+    errno = 71;
+    Require(_sceNpHeapStrdup(&heap, nullptr) == nullptr && errno == 71, "_sceNpHeapStrdup rejects null text");
+    errno = 71;
+    Require(_sceNpHeapStrdup(&heap, unmappedText) == nullptr && errno == 71, "_sceNpHeapStrdup rejects unreadable text");
+    errno = 71;
+    Require(_sceNpHeapStrndup(&heap, nullptr, 4) == nullptr && errno == 71, "_sceNpHeapStrndup rejects null text when maxLength > 0");
+    errno = 71;
+    Require(_sceNpHeapStrndup(&heap, unmappedText, 4) == nullptr && errno == 71, "_sceNpHeapStrndup rejects unreadable text");
+    char* empty = _sceNpHeapStrndup(&heap, unmappedText, 0);
+    Require(empty != nullptr && empty[0] == '\0', "_sceNpHeapStrndup with maxLength 0 returns an empty string without reading text");
+    _sceNpHeapFree(&heap, empty);
+    char* dup = _sceNpHeapStrdup(&heap, "hello");
+    Require(dup != nullptr && std::strcmp(dup, "hello") == 0, "_sceNpHeapStrdup duplicates readable text");
+    _sceNpHeapFree(&heap, dup);
+    char* prefix = _sceNpHeapStrndup(&heap, "hello", 3);
+    Require(prefix != nullptr && std::strcmp(prefix, "hel") == 0, "_sceNpHeapStrndup duplicates bounded prefix");
+    _sceNpHeapFree(&heap, prefix);
+    sceNpHeapDestroy(&heap);
+}
+
 int main() {
     TestAtomics();
     TestSemaphoresAndFlags();
@@ -2694,6 +2739,7 @@ int main() {
     TestThreads();
     TestConditionWakeups();
     TestHeaps();
+    TestHeapGuestPointers();
     TestObjects();
     TestAllocatorEx();
     TestObjectsThroughStoredAllocator();

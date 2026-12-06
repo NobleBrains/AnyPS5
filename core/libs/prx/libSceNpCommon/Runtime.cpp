@@ -73,6 +73,31 @@ char* DuplicateGuestText(NpAllocatorEx* allocator, const char* text, std::size_t
     return copy;
 }
 
+void* GuestHeapMspace(const NpHeap* heap) {
+    if (heap == nullptr) return nullptr;
+    NpHeap local {};
+    const int savedErrno = errno;
+    const bool copied = GuestCopyIn_nid_no_patch(&local, heap, sizeof(local));
+    errno = savedErrno;
+    return copied ? local.mspace : nullptr;
+}
+
+char* DuplicateHeapGuestText(void* mspace, const char* text, std::size_t length) {
+    auto* copy = static_cast<char*>(sceLibcMspaceMalloc_nid_postfix(mspace, length + 1));
+    if (copy == nullptr) return nullptr;
+    if (length != 0) {
+        const int savedErrno = errno;
+        const bool copied = GuestCopyIn_nid_no_patch(copy, text, length);
+        errno = savedErrno;
+        if (!copied) {
+            sceLibcMspaceFree_nid_postfix(mspace, copy);
+            return nullptr;
+        }
+    }
+    copy[length] = '\0';
+    return copy;
+}
+
 std::uint32_t NpIdWord(const std::uint8_t* npId, std::size_t offset) {
     std::uint32_t value;
     std::memcpy(&value, npId + offset, sizeof(value));
@@ -1048,15 +1073,18 @@ char* APS5_VABI _sceNpAllocatorExStrndup(NpAllocatorEx* allocator, const char* t
 }
 
 void* APS5_VABI _sceNpHeapMalloc(NpHeap* heap, std::size_t size) {
-    return heap->mspace != nullptr ? sceLibcMspaceMalloc_nid_postfix(heap->mspace, size) : nullptr;
+    void* const mspace = GuestHeapMspace(heap);
+    return mspace != nullptr ? sceLibcMspaceMalloc_nid_postfix(mspace, size) : nullptr;
 }
 
 void* APS5_VABI _sceNpHeapRealloc(NpHeap* heap, void* pointer, std::size_t size) {
-    return heap->mspace != nullptr ? sceLibcMspaceRealloc_nid_postfix(heap->mspace, pointer, size) : nullptr;
+    void* const mspace = GuestHeapMspace(heap);
+    return mspace != nullptr ? sceLibcMspaceRealloc_nid_postfix(mspace, pointer, size) : nullptr;
 }
 
 void APS5_VABI _sceNpHeapFree(NpHeap* heap, void* pointer) {
-    if (pointer != nullptr && heap->mspace != nullptr) sceLibcMspaceFree_nid_postfix(heap->mspace, pointer);
+    void* const mspace = GuestHeapMspace(heap);
+    if (pointer != nullptr && mspace != nullptr) sceLibcMspaceFree_nid_postfix(mspace, pointer);
 }
 
 void* APS5_VABI _sceNpHeapMalloc_nid_postfix(NpHeap* heap, std::size_t size) {
@@ -1072,21 +1100,27 @@ void APS5_VABI _sceNpHeapFree_nid_postfix(NpHeap* heap, void* pointer) {
 }
 
 char* APS5_VABI _sceNpHeapStrdup(NpHeap* heap, const char* text) {
-    if (heap->mspace == nullptr) return nullptr;
-    const std::size_t size = std::strlen(text) + 1;
-    auto* copy = static_cast<char*>(sceLibcMspaceMalloc_nid_postfix(heap->mspace, size));
-    if (copy != nullptr) std::memcpy(copy, text, size);
-    return copy;
+    void* const mspace = GuestHeapMspace(heap);
+    if (mspace == nullptr || text == nullptr) return nullptr;
+    std::size_t length = 0;
+    const int savedErrno = errno;
+    const bool ok = GuestTextLength(text, SIZE_MAX - 1, length);
+    errno = savedErrno;
+    if (!ok) return nullptr;
+    return DuplicateHeapGuestText(mspace, text, length);
 }
 
 char* APS5_VABI _sceNpHeapStrndup(NpHeap* heap, const char* text, std::size_t maxLength) {
-    if (heap->mspace == nullptr) return nullptr;
-    const std::size_t length = strnlen(text, maxLength);
-    auto* copy = static_cast<char*>(sceLibcMspaceMalloc_nid_postfix(heap->mspace, length + 1));
-    if (copy == nullptr) return nullptr;
-    std::memcpy(copy, text, length);
-    copy[length] = '\0';
-    return copy;
+    void* const mspace = GuestHeapMspace(heap);
+    if (mspace == nullptr) return nullptr;
+    if (maxLength == 0) return DuplicateHeapGuestText(mspace, text, 0);
+    if (text == nullptr) return nullptr;
+    std::size_t length = 0;
+    const int savedErrno = errno;
+    const bool ok = GuestTextLength(text, std::min(maxLength, SIZE_MAX - 1), length);
+    errno = savedErrno;
+    if (!ok) return nullptr;
+    return DuplicateHeapGuestText(mspace, text, length);
 }
 
 void* APS5_VABI _sceNpAllocatorMalloc(NpAllocator* allocator, std::size_t size) {
