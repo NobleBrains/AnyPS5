@@ -91,5 +91,42 @@ int main() {
     Require(_ZNK3sce4Json6String6lengthEv(&emptyFromNull) == 0, "Null constructor must produce empty string");
     _ZN3sce4Json6StringD1Ev(&emptyFromNull);
 
+    auto* const unmappedString = reinterpret_cast<String*>(std::uintptr_t{0x10});
+    threw = false;
+    try { _ZN3sce4Json6StringC1Ev(nullptr); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Default String constructor must fault on null self");
+
+    threw = false;
+    try { _ZN3sce4Json6StringC1Ev(unmappedString); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Default String constructor must fault on unwritable self");
+
+    threw = false;
+    try { _ZN3sce4Json6StringC1EPKc(nullptr, "abc"); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Text String constructor must fault on null self");
+
+    threw = false;
+    try { _ZN3sce4Json6StringC1EPKc(unmappedString, "abc"); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Text String constructor must fault on unwritable self");
+
+    String validSource{};
+    _ZN3sce4Json6StringC1EPKc(&validSource, "copy");
+    threw = false;
+    try { _ZN3sce4Json6StringC1ERKS1_(unmappedString, &validSource); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Copy String constructor must fault on unwritable self");
+
+    String validTarget{};
+    threw = false;
+    try { _ZN3sce4Json6StringC1ERKS1_(&validTarget, nullptr); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Copy String constructor must fault on null other");
+
+    threw = false;
+    try { _ZN3sce4Json6StringC1ERKS1_(&validTarget, unmappedString); } catch (const std::runtime_error&) { threw = true; }
+    Require(threw, "Copy String constructor must fault on unreadable other");
+
+    _ZN3sce4Json6StringC1ERKS1_(&validTarget, &validSource);
+    Require(_ZNK3sce4Json6String6lengthEv(&validTarget) == 4, "Copy String constructor copies valid string");
+    _ZN3sce4Json6StringD1Ev(&validTarget);
+    _ZN3sce4Json6StringD1Ev(&validSource);
+
     return 0;
 }

@@ -1094,6 +1094,17 @@ void Destroy(String& s) {
     s.text = nullptr;
     SetDefaultHeaderRetired(TypeString, &s, false);
 }
+
+void PublishConstructedString(String* self, String& local, const char* function) {
+    const int savedErrno = errno;
+    const bool copied = self != nullptr && GuestCopyOut_nid_no_patch(self, &local, sizeof(local));
+    if (!copied) {
+        Destroy(local);
+        errno = savedErrno;
+        GuestFault_nid_no_patch(function);
+    }
+    errno = savedErrno;
+}
 void Destroy(Array& a, Array* guestTarget = nullptr, const char* function = nullptr) {
     if (!a.items) return;
     const void* owner = guestTarget ? static_cast<const void*>(guestTarget) : static_cast<const void*>(&a);
@@ -2930,13 +2941,31 @@ Object* _ZN3sce4Json5Value12s_nullobjectE = nullptr;
 }
 std::size_t _ZN3sce4Json6String4nposE = static_cast<std::size_t>(-1);
 
-void APS5_VABI _ZN3sce4Json6StringC1Ev(String* self) { Construct(*self, std::string_view{}); }
+void APS5_VABI _ZN3sce4Json6StringC1Ev(String* self) {
+    if (!self) GuestFault_nid_no_patch(__func__);
+    String local {};
+    Construct(local, std::string_view{});
+    PublishConstructedString(self, local, __func__);
+}
 void APS5_VABI _ZN3sce4Json6StringC1EPKc(String* self, const char* text) {
+    if (!self) GuestFault_nid_no_patch(__func__);
     std::size_t length = 0;
     if (text && !GuestTextLength(text, length)) text = nullptr;
-    Construct(*self, text ? std::string_view{text, length} : std::string_view{""});
+    String local {};
+    Construct(local, text ? std::string_view{text, length} : std::string_view{""});
+    PublishConstructedString(self, local, __func__);
 }
-void APS5_VABI _ZN3sce4Json6StringC1ERKS1_(String* self, const String* other) { Construct(*self, *other); }
+void APS5_VABI _ZN3sce4Json6StringC1ERKS1_(String* self, const String* other) {
+    if (!self || !other) GuestFault_nid_no_patch(__func__);
+    String source {};
+    const int savedErrno = errno;
+    const bool read = GuestCopyIn_nid_no_patch(&source, other, sizeof(source));
+    errno = savedErrno;
+    if (!read) GuestFault_nid_no_patch(__func__);
+    String local {};
+    Construct(local, source);
+    PublishConstructedString(self, local, __func__);
+}
 void APS5_VABI _ZN3sce4Json6StringD1Ev(String* self) { Destroy(*self); }
 String* APS5_VABI _ZN3sce4Json6StringaSERKS1_(String* self, const String* other) {
     if (self->text != other->text && other->text) AssignText(*self, View(*other), true);
