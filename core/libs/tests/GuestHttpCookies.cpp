@@ -333,7 +333,27 @@ void CheckExportImport() {
     Require(sceHttpCookieImport(perDomain, sameBlob.data(), sameBlob.size()) == OutOfSize, "an import above the per-domain limit");
     Require(Stats(perDomain).cookieCount == 0, "a rejected domain import leaves the store alone");
 
-    for (const int id : {source, target, empty, limited, same, perDomain}) Require(sceHttpTerm_nid_postfix(id) == 0, "term export/import context");
+    const int zeroLimits = Init();
+    Require(sceHttpSetCookieMaxNum(zeroLimits, 0) == 0, "a zero max cookie count");
+    Require(sceHttpSetCookieTotalMaxSize(zeroLimits, 0) == 0, "a zero total cookie size");
+    Require(sceHttpCookieImport(zeroLimits, emptyBlob.data(), emptyBlob.size()) == 0, "an empty import under zero limits");
+
+    const int tightSource = Init();
+    Require(sceHttpSetCookieMaxNum(tightSource, 1) == 0, "a one-cookie max count");
+    Require(sceHttpSetCookieTotalMaxSize(tightSource, 25) == 0, "a tight total cookie size");
+    Add(tightSource, "http://sub.example.com/", "a=1; Domain=.sub.example.com");
+    std::size_t tightSize = 0;
+    Require(sceHttpCookieExport(tightSource, nullptr, 0, &tightSize) == 0 && tightSize > 71, "the tight export size");
+    std::vector<std::uint8_t> tightBlob(tightSize);
+    std::size_t tightWritten = 0;
+    Require(sceHttpCookieExport(tightSource, tightBlob.data(), tightBlob.size(), &tightWritten) == 0 && tightWritten == tightSize, "the tight export");
+    const int tightTarget = Init();
+    Require(sceHttpSetCookieMaxNum(tightTarget, 1) == 0, "a target one-cookie max count");
+    Require(sceHttpSetCookieTotalMaxSize(tightTarget, 25) == 0, "a target tight total cookie size");
+    Require(sceHttpCookieImport(tightTarget, tightBlob.data(), tightBlob.size()) == 0, "a tight round-trip import");
+    Require(Get(tightTarget, "http://sub.example.com/") == "a=1", "a tight round-trip cookie");
+
+    for (const int id : {source, target, empty, limited, same, perDomain, zeroLimits, tightSource, tightTarget}) Require(sceHttpTerm_nid_postfix(id) == 0, "term export/import context");
 }
 
 }
