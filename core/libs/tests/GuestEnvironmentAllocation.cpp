@@ -1,5 +1,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,11 @@ void operator delete[](void* pointer, std::size_t) noexcept { ::operator delete(
 #ifndef _WIN32
 extern "C" bool GuestCopyIn_nid_no_patch(void* destination, const void* source, std::size_t bytes) {
     if (source == nullptr) return false;
-    std::memcpy(destination, source, bytes);
+    // The guest reads a name in chunks that run past its terminator, which a guest copy-in answers with
+    // zeros; stop at the terminator of the host string so the stub does not read beyond the literal.
+    const auto available = std::min(bytes, ::strnlen(static_cast<const char*>(source), bytes) + 1);
+    std::memcpy(destination, source, available);
+    std::memset(static_cast<char*>(destination) + available, 0, bytes - available);
     return true;
 }
 #endif
